@@ -1,0 +1,12 @@
+// Ties-to-even keeps reflected curves symmetric across pixel boundaries.
+public machine nearest(value: i64, scale: i64) -> i64
+requires scale > 0 && scale <= 1073741824 {
+    let quotient: i64 = value/scale;
+    let remainder: i64 = value%scale;
+    let odd: bool8 = (quotient & 1) != 0;
+    transition {
+        remainder > 0 && remainder <= 1073741824 && (2*remainder > scale || (2*remainder == scale && odd)) && quotient < 9223372036854775807 -> quotient+1,
+        remainder < 0 && remainder >= -1073741824 && (-2*remainder > scale || (-2*remainder == scale && odd)) && quotient > -9223372036854775807 -> quotient-1,
+        _ -> quotient
+    }
+}

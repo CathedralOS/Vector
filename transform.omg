@@ -1,0 +1,70 @@
+// 16.16 linear transform and translation in 26.6 device coordinates.
+// Apply to control points before flattening to preserve device-space tolerance.
+use path.omg as path;
+use {omega}/language/core/numeric/numeric_conversion.omg as cv;
+
+public data Affine [copy] {
+    a: i32;
+    b: i32;
+    c: i32;
+    d: i32;
+    tx: i32;
+    ty: i32;
+}
+
+public data Point [copy] {
+    x: i32;
+    y: i32;
+}
+
+public machine translate(x: i32, y: i32) -> Affine {
+    Affine { a: 65536, b: 0, c: 0, d: 65536, tx: x, ty: y }
+}
+
+machine mul(a: i32, x: i32) -> i64
+ensures result >= -70368744177664 && result <= 70368744177664 {
+    let raw: i64 = (a as i64)*(x as i64);
+    raw/65536
+}
+
+machine apply(a: i32, b: i32, x: i32, y: i32, offset: i32) -> i32 {
+    |cv|::narrow_i64_to_i32_saturating(mul(a,x)+mul(b,y)+(offset as i64))
+}
+
+public machine map(t: Affine, x: i32, y: i32) -> Point {
+    Point { x: apply(t.a,t.c,x,y,t.tx), y: apply(t.b,t.d,x,y,t.ty) }
+}
+
+// Apply local first and outer second.
+public machine compose(outer: Affine, local: Affine) -> Affine {
+    let t: Point = map(outer,local.tx,local.ty);
+    Affine {
+        a: apply(outer.a,outer.c,local.a,local.b,0),
+        b: apply(outer.b,outer.d,local.a,local.b,0),
+        c: apply(outer.a,outer.c,local.c,local.d,0),
+        d: apply(outer.b,outer.d,local.c,local.d,0),
+        tx: t.x, ty: t.y
+    }
+}
+
+public machine transform_edges(edges: @mutable [|path|::Edge], t: Affine)
+terminates? {
+    transition { _ -> transform_from(edges,t,0u64) }
+}
+
+machine transform_from(edges: @mutable [|path|::Edge], t: Affine, index: u64)
+terminates? {
+    match index < edges.length {
+        true -> {
+            let e: |path|::Edge = edges[index];
+            let a: Point = map(t,e.x0,e.y0);
+            let b: Point = map(t,e.x1,e.y1);
+            edges[index] = |path|::Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
+        },
+        false -> {}
+    };
+    transition index < edges.length {
+        true -> transform_from(edges,t,index+1u64),
+        false -> {}
+    }
+}

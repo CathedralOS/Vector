@@ -1,0 +1,245 @@
+use rounding.omg as rounding;
+// Produce sparse runs of coverage before the target format is known.
+// Scan eight horizontal slices per pixel row. Every slice measures interval
+// overlap in 1/64 pixel units. Range additions affect only the first and last
+// two difference cells, independent of the length of a solid interior.
+use path.omg as path;
+use {omega}/language/core/numeric/numeric_conversion.omg as cv;
+
+public data Bounds [copy] {
+    valid: bool8;
+    left: u64;
+    top: u64;
+    right: u64;
+    bottom: u64;
+}
+
+machine min(a: u64, b: u64) -> u64 {
+    transition a < b { true -> a, false -> b }
+}
+
+machine max(a: u64, b: u64) -> u64 {
+    transition a > b { true -> a, false -> b }
+}
+
+machine valid(v: i32) -> bool8 {
+    v >= -536870912 && v <= 536870912
+}
+
+public machine bounds(edges: @[|path|::Edge]) -> Bounds
+terminates? {
+    let init: Bounds = Bounds { valid: true, left: 8388608u64, top: 8388608u64, right: 0u64, bottom: 0u64 };
+    transition edges.length <= 1073741823u64 {
+        true -> collect(edges,0u64,init),
+        false -> Bounds { .. }
+    }
+}
+
+machine collect(edges: @[|path|::Edge], i: u64, b: Bounds) -> Bounds
+terminates? {
+    transition i < edges.length {
+        true -> extend(edges,i,b,edges[i]),
+        false -> b
+    }
+}
+
+machine extend(edges: @[|path|::Edge], i: u64, b: Bounds, e: |path|::Edge) -> Bounds
+requires i < edges.length
+terminates? {
+    let x: u64 = |cv|::narrow_i32_to_u64_saturating(e.x0);
+    let y: u64 = |cv|::narrow_i32_to_u64_saturating(e.y0);
+    let u: u64 = |cv|::narrow_i32_to_u64_saturating(e.x1);
+    let v: u64 = |cv|::narrow_i32_to_u64_saturating(e.y1);
+    let next: Bounds = Bounds {
+        valid: valid(e.x0) && valid(e.y0) && valid(e.x1) && valid(e.y1),
+        left: min(b.left,min(x,u)/64u64),
+        top: min(b.top,min(y,v)/64u64),
+        right: max(b.right,(max(x,u)+% 63u64)/64u64),
+        bottom: max(b.bottom,(max(y,v)+% 63u64)/64u64)
+    };
+    transition next.valid {
+        true -> collect(edges,i+1u64,next),
+        false -> next
+    }
+}
+
+// Evaluate every shared edge from its lower-y endpoint. This guarantees
+// direction-independent rounding even at a half-subpixel tie.
+machine cross(ax: i32, ay: i32, bx: i32, by: i32, y: i64, sign: i64) -> i32 {
+    let x0: i64 = ax as i64;
+    let x1: i64 = bx as i64;
+    let y0: i64 = ay as i64;
+    let y1: i64 = by as i64;
+    let x: i64 = match y0 >= -536870912 && y1 <= 536870912 && y0 <= y && y < y1 {
+        true -> |rounding|::nearest(x0*(y1-y)+x1*(y-y0),y1-y0),
+        false -> 0
+    };
+    transition {
+        x <= 0 -> |cv|::narrow_i64_to_i32_saturating(sign),
+        x > 536870912 || sign < 0 || sign > 1 -> 1073741825,
+        _ -> |cv|::narrow_i64_to_i32_saturating(2*x+sign)
+    }
+}
+
+machine insert(work: @mutable [i32], i: u64, key: i32)
+requires i < work.length
+terminates? {
+    let shift: bool8 = i > 0u64 && work[i-1u64] > key;
+    match shift && i > 0u64 {
+        true -> { work[i] = work[i-1u64]; },
+        false -> { work[i] = key; }
+    };
+    transition shift && i > 0u64 {
+        true -> insert(work,i-1u64,key),
+        false -> {}
+    }
+}
+
+// Half-open y intervals count a vertex exactly once. Horizontal edges
+// contribute no winding. Keep off-screen crossings until intervals are paired.
+machine intersections(edges: @[|path|::Edge], work: @mutable [i32], y: i64, i: u64, count: u64) -> u64
+terminates? {
+    transition i < edges.length && count < work.length {
+        true -> edge(edges,work,y,i,count,edges[i]),
+        false -> count
+    }
+}
+
+machine edge(edges: @[|path|::Edge], work: @mutable [i32], y: i64, i: u64, count: u64, e: |path|::Edge) -> u64
+requires i < edges.length && count < work.length
+terminates? {
+    let key: i32 = match {
+        (e.y0 as i64) <= y && y < (e.y1 as i64) -> cross(e.x0,e.y0,e.x1,e.y1,y,1),
+        (e.y1 as i64) <= y && y < (e.y0 as i64) -> cross(e.x1,e.y1,e.x0,e.y0,y,0),
+        _ -> -1
+    };
+    let next: u64 = match key >= 0 {
+        true -> {
+            insert(work,count,key);
+            count+1u64
+        },
+        false -> count
+    };
+    transition { _ -> intersections(edges,work,y,i+1u64,next) }
+}
+
+machine add(work: @mutable [i32], index: u64, delta: i64)
+requires delta >= -64 && delta <= 64 {
+    match index < work.length {
+        true -> {
+            work[index] = |cv|::narrow_i64_to_i32_saturating((work[index] as i64)+delta);
+        },
+        false -> {}
+    };
+}
+
+machine change(work: @mutable [i32], base: u64, x: u64, step: i64)
+requires base <= 1073741823u64 && step >= -1 && step <= 1 {
+    let index: u64 = base+x/64u64;
+    let fraction: i64 = (x%64u64) as i64;
+    add(work,index,(64-fraction)*step);
+    add(work,index+1u64,fraction*step);
+}
+
+machine accumulate(work: @mutable [i32], base: u64, first: u64, last: u64, even_odd: bool8, count: u64, i: u64, prev: u64, winding: i32)
+requires base <= 1073741823u64
+terminates? {
+    transition i < count && i < work.length {
+        true -> interval(work,base,first,last,even_odd,count,i,prev,winding,work[i]),
+        false -> {}
+    }
+}
+
+machine interval(work: @mutable [i32], base: u64, first: u64, last: u64, even_odd: bool8, count: u64, i: u64, prev: u64, winding: i32, key: i32)
+requires base <= 1073741823u64 && i < work.length
+terminates? {
+    let raw: u64 = |cv|::narrow_i32_to_u64_saturating(key)/2u64;
+    let x: u64 = min(last,max(first,raw));
+    let inside: bool8 = match even_odd { true -> (winding & 1) != 0, false -> winding != 0 };
+    match inside && x > prev {
+        true -> {
+            change(work,base,prev,1);
+            change(work,base,x,-1);
+        },
+        false -> {}
+    };
+    let next: i32 = match (key & 1) == 1 { true -> winding +% 1, false -> winding -% 1 };
+    transition { _ -> accumulate(work,base,first,last,even_odd,count,i+1u64,x,next) }
+}
+
+machine clear(work: @mutable [i32], at: u64, stop: u64)
+terminates? {
+    match at < work.length {
+        true -> { work[at] = 0; },
+        false -> {}
+    };
+    transition at < stop && at < work.length {
+        true -> clear(work,at+1u64,stop),
+        false -> {}
+    }
+}
+
+machine scan(edges: @[|path|::Edge], work: @mutable [i32], first: u64, last: u64, even_odd: bool8, y: i64, step: i64)
+requires edges.length <= 1073741823u64 && y >= 0 && y <= 67108864 && step >= 0 && step < 64
+terminates? {
+    let count: u64 = intersections(edges,work,y+step,0u64,0u64);
+    accumulate(work,edges.length,first,last,even_odd,count,0u64,first,0);
+    transition step+8 < 64 {
+        true -> scan(edges,work,first,last,even_odd,y,step+8),
+        false -> {}
+    }
+}
+
+// Produces prefix differences at work[edges.length + x]. The last
+// writable cell is edges.length + right. Scratch can be reused per row.
+public machine row(edges: @[|path|::Edge], work: @mutable [i32], left: u64, right: u64, y: u64, even_odd: bool8) -> bool8
+terminates? {
+    let ok: bool8 = match left < right && right <= 1048576u64 && y < 1048576u64 && edges.length <= 1073741823u64 && edges.length+right < work.length {
+        true -> {
+            clear(work,edges.length+left,edges.length+right);
+            scan(edges,work,left*64u64,right*64u64,even_odd,(y as i64)*64,4);
+            true
+        },
+        false -> false
+    };
+    ok
+}
+
+public machine opacity(sum: i32) -> u8 {
+    transition {
+        sum <= 0 -> 0u8,
+        sum >= 512 -> 255u8,
+        _ -> ((sum*255+256)/512) as u8
+    }
+}
+
+// Read one run from a prepared row. Start at the left clip edge with
+// previous=0 and feed end and sum back into the next call. Coverage zero
+// means skip the run; 255 can use an opaque fill when paint is opaque.
+public data Span [copy] {
+    end: u64;
+    sum: i32;
+    alpha: u8;
+}
+
+machine stop(work: @[i32], base: u64, x: u64, right: u64) -> u64
+requires base <= 1073741823u64 && right <= 1048576u64 && x <= right
+terminates? {
+    transition x < right && base+x < work.length && work[base+x] == 0 {
+        true -> stop(work,base,x+1u64,right),
+        false -> x
+    }
+}
+
+public machine span(work: @[i32], base: u64, x: u64, right: u64, previous: i32) -> Span
+terminates? {
+    let result: Span = match base <= 1073741823u64 && right <= 1048576u64 && x < right && base+right < work.length {
+        true -> {
+            let total: i32 = previous +% work[base+x];
+            let end: u64 = stop(work,base,x+1u64,right);
+            Span { end: end, sum: total, alpha: opacity(total) }
+        },
+        false -> Span { end: right, .. }
+    };
+    result
+}

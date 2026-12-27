@@ -1,0 +1,17 @@
+use main.omg as tests;
+use {omega}/build/dependency.omg;
+use {omega}/language/core/process/process_exit.omg as exit;
+
+machine build(builder: @mutable BuildPlan) {
+    builder.product = BuildProduct::Application { name: "illumination_tests" };
+    let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    let services: [BoundaryServiceReference; 1] = [Build::service::<|exit|::ProcessExit>(builder)];
+    _ = |dependency|::add(builder,system,@services[..]);
+    _ = Build::dependency(builder, |dependency|::from_source(Source::Path { location: ".." }));
+    Build::bind(builder, linux_x86_64::ProgramEntry, |tests|::main);
+    Build::bind(builder, linux_arm64::ProgramEntry, |tests|::main);
+    Build::bind(builder, macos_x86_64::ProgramEntry, |tests|::main);
+    Build::bind(builder, macos_arm64::ProgramEntry, |tests|::main);
+    Build::bind(builder, windows_x86_64::ProgramEntry, |tests|::main);
+    Build::bind(builder, windows_arm64::ProgramEntry, |tests|::main);
+}
