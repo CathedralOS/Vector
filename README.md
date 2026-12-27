@@ -2,6 +2,8 @@
 
 A software vector renderer in Omega. It takes directed edges and produces antialiased coverage spans, A8 masks or premultiplied RGBA8 pixels. All buffers belong to the caller. The renderer needs no allocator, window system, font parser or GPU.
 
+[Design, host adaptation and extension guide](DESIGN.md)
+
 ## Run the tests
 
 Run `./check.sh` with `omega` on PATH, or set `OMEGA` to the compiler executable. The native tests build offline and generate their geometry in memory. The exit code identifies the first failing group in [tests/main.omg](tests/main.omg).
