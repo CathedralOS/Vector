@@ -1,0 +1,168 @@
+use {illumination}/path.omg as path;
+use {illumination}/pen.omg as pen;
+use {illumination}/transform.omg as affine;
+use {illumination}/draw.omg as draw;
+use {illumination}/stroke.omg as stroke;
+use {illumination}/raster.omg as raster;
+use {omega}/language/core/process/process_exit.omg as exit;
+
+machine curves() -> bool8 terminates? {
+    mutable edges: [|path|::Edge; 256];
+    let origin: |pen|::Pen = |pen|::begin(0,0);
+    let a: |pen|::Pen = |pen|::quad_to(@mutable edges[..],origin,64,128,128,0);
+    let b: |pen|::Pen = |pen|::cubic_to(@mutable edges[..],a,128,-64,64,-64,32,0);
+    let c: |pen|::Pen = |pen|::close(@mutable edges[..],b);
+    let closed: bool8 = c.count > a.count && c.count <= 256u64 && edges[c.count-1u64].x1 == 0
+        && edges[c.count-1u64].x0 == 32 && edges[0].x1 == 32 && edges[0].y1 == 48;
+    let next: |pen|::Pen = |pen|::move_to(c,256,256);
+    let overflow: |pen|::Pen = |pen|::line_to(@mutable edges[..1u64],next,256,384);
+    let rotation: |affine|::Affine = |affine|::Affine { a: 0, b: 65536, c: -65536, d: 0, tx: 0, ty: 0 };
+    let t: |affine|::Affine = |affine|::compose(|affine|::translate(64,128),rotation);
+    |affine|::transform_edges(@mutable edges[..1u64],t);
+    closed && overflow.count == |path|::FULL && edges[0].x1 == 16 && edges[0].y1 == 160
+}
+
+machine boxes() -> bool8 terminates? {
+    mutable data: [u8; 80];
+    let canvas: |draw|::Surface = |draw|::surface(4u64,4u64,20u64);
+    let clip: |draw|::Surface = |draw|::clip(canvas,1,1,2,2);
+    let a: bool8 = |draw|::rect(@mutable data[..],clip,-2,0,8,4,0,0xff000080u32);
+    let b: bool8 = |draw|::rect(@mutable data[..],clip,2,1,1,1,0,0x0000ff80u32);
+    let failed: bool8 = !|draw|::rect(@mutable data[..79u64],canvas,0,0,1,1,0,0xffffffffu32);
+    let first: bool8 = data[24] == 128u8 && data[27] == 128u8 && data[28] == 64u8 && data[30] == 128u8 && data[31] == 192u8;
+    let second: bool8 = data[44] == 128u8 && data[48] == 128u8 && data[52] == 0u8 && data[63] == 0u8 && data[39] == 0u8;
+    let c: bool8 = |draw|::rect(@mutable data[..],canvas,0,0,4,4,2,0x112233ffu32);
+    a && b && failed && first && second && c && data[27] == 255u8 && data[3] > 0u8 && data[3] < 255u8 && data[3] == data[75]
+}
+
+machine masks() -> bool8 terminates? {
+    mutable data: [u8; 48];
+    let canvas: |draw|::Surface = |draw|::surface(3u64,3u64,16u64);
+    let glyph: [u8; 6] = [1u8,255u8,17u8,52u8,128u8,17u8];
+    let ok: bool8 = |draw|::mask(@mutable data[..],canvas,-1,1,@glyph[..],2u64,2u64,3u64,0x00ff0080u32);
+    let failed: bool8 = !|draw|::mask(@mutable data[..],canvas,0,0,@glyph[..5u64],2u64,2u64,3u64,0xffffffffu32);
+    ok && failed && data[3] == 0u8 && data[17] == 128u8 && data[19] == 128u8
+        && data[33] == 64u8 && data[35] == 64u8 && data[39] == 0u8
+}
+
+machine triangle() -> bool8 terminates? {
+    let edges: [|path|::Edge; 3] = [
+        |path|::Edge { x0:0, y0:0, x1:512, y1:0 },
+        |path|::Edge { x0:512, y0:0, x1:512, y1:512 },
+        |path|::Edge { x0:512, y0:512, x1:0, y1:0 }
+    ];
+    mutable pixels: [u8; 256];
+    mutable work: [i32; 12];
+    let canvas: |draw|::Surface = |draw|::surface(8u64,8u64,32u64);
+    let short: bool8 = !|draw|::fill(@mutable pixels[..],canvas,@edges[..],false,0xffffffffu32,@mutable work[..11u64]);
+    let ok: bool8 = |draw|::fill(@mutable pixels[..],canvas,@edges[..],false,0xffffffffu32,@mutable work[..]);
+    let row: bool8 = |raster|::row(@edges[..],@mutable work[..],0u64,8u64,2u64,false);
+    let blank: |raster|::Span = |raster|::span(@work[..],3u64,0u64,8u64,0);
+    let edge: |raster|::Span = |raster|::span(@work[..],3u64,blank.end,8u64,blank.sum);
+    let solid: |raster|::Span = |raster|::span(@work[..],3u64,edge.end,8u64,edge.sum);
+    short && ok && pixels[0] == 128u8 && pixels[28] == 255u8 && pixels[32] == 0u8 && pixels[255] == 128u8
+        && row && blank.end == 2u64 && blank.alpha == 0u8 && edge.end == 3u64 && edge.alpha == 128u8
+        && solid.end == 8u64 && solid.alpha == 255u8
+}
+
+machine nested() -> bool8 terminates? {
+    // Outer contour surrounds the entire viewport with both edges offscreen.
+    let edges: [|path|::Edge; 4] = [
+        |path|::Edge { x0:4096, y0:-256, x1:4096, y1:768 },
+        |path|::Edge { x0:-128, y0:768, x1:-128, y1:-256 },
+        |path|::Edge { x0:288, y0:64, x1:288, y1:320 },
+        |path|::Edge { x0:96, y0:320, x1:96, y1:64 }
+    ];
+    mutable normal: [u8; 64];
+    mutable alternate: [u8; 64];
+    mutable work: [i32; 13];
+    let canvas: |draw|::Surface = |draw|::surface(8u64,8u64,8u64);
+    let clip: |draw|::Surface = |draw|::clip(canvas,1,1,6,6);
+    let a: bool8 = |draw|::coverage(@mutable normal[..],canvas,@edges[..],false,@mutable work[..]);
+    let b: bool8 = |draw|::coverage(@mutable alternate[..],clip,@edges[..],true,@mutable work[..]);
+    a && b && normal[0] == 255u8 && normal[18] == 255u8 && normal[63] == 255u8
+        && alternate[0] == 0u8 && alternate[9] == 128u8 && alternate[18] == 0u8
+        && alternate[20] == 128u8 && alternate[21] == 255u8 && alternate[63] == 0u8
+}
+
+machine stroke_test() -> bool8 terminates? {
+    let line: [|path|::Edge; 2] = [
+        |path|::Edge { x0:128, y0:256, x1:384, y1:256 },
+        |path|::Edge { x0:384, y0:256, x1:128, y1:256 }
+    ];
+    mutable outline: [|path|::Edge; 128];
+    let n: u64 = |stroke|::round(@line[..],64,@mutable outline[..]);
+    mutable pixels: [u8; 256];
+    mutable work: [i32; 137];
+    let canvas: |draw|::Surface = |draw|::surface(8u64,8u64,32u64);
+    let ok: bool8 = match n > 0u64 && n <= 128u64 {
+        true -> |draw|::fill(@mutable pixels[..],canvas,@outline[..n],false,0xff000080u32,@mutable work[..]),
+        false -> false
+    };
+    ok && pixels[144] == 128u8 && pixels[147] == 128u8 && pixels[128] == 0u8
+        && pixels[132] > 0u8 && pixels[132] < 128u8 && pixels[132] == pixels[152]
+}
+
+// Draw a blue arch in a 32 x 24 pixel buffer.
+machine arch(dst: @mutable [u8]) -> bool8 terminates? {
+    mutable edges: [|path|::Edge; 64];
+    mutable work: [i32; 97];
+    let s: |draw|::Surface = |draw|::surface(32u64,24u64,128u64);
+    let a: |pen|::Pen = |pen|::begin(128,1280);
+    let b: |pen|::Pen = |pen|::quad_to(@mutable edges[..],a,1024,-768,1920,1280);
+    let c: |pen|::Pen = |pen|::close(@mutable edges[..],b);
+    transition c.count <= edges.length {
+        true -> |draw|::fill(dst,s,@edges[..c.count],false,0x237cd4ffu32,@mutable work[..]),
+        false -> false
+    }
+}
+
+machine example() -> bool8 terminates? {
+    mutable data: [u8; 3072];
+    let ok: bool8 = arch(@mutable data[..]);
+    ok && data[0] == 0u8 && data[1600] == 35u8 && data[1601] == 124u8
+        && data[1602] == 212u8 && data[1603] == 255u8 && data[2627] == 0u8
+}
+
+machine rejected() -> bool8 terminates? {
+    mutable data: [u8; 4];
+    mutable work: [i32; 3];
+    let invalid: [|path|::Edge; 1] = [|path|::Edge { x0: -536870913, y0: 0, x1: 64, y1: 64 }];
+    let canvas: |draw|::Surface = |draw|::surface(1u64,1u64,4u64);
+    let clipped: |draw|::Surface = |draw|::clip(canvas,2147483647,0,2147483647,1);
+    let narrow: |draw|::Surface = |draw|::surface(1u64,1u64,3u64);
+    let seed: bool8 = |draw|::rect(@mutable data[..],canvas,0,0,1,1,0,0x010203ffu32);
+    let a: bool8 = |draw|::rect(@mutable data[..],clipped,0,0,1,1,0,0xffffffffu32);
+    let b: bool8 = !|draw|::rect(@mutable data[..],narrow,0,0,1,1,0,0xffffffffu32);
+    let c: bool8 = !|draw|::fill(@mutable data[..],canvas,@invalid[..],false,0xffffffffu32,@mutable work[..]);
+    seed && a && b && c && data[0] == 1u8 && data[1] == 2u8 && data[2] == 3u8 && data[3] == 255u8
+}
+
+// One unaligned block followed by three pixels. Neither side of the clip
+// nor the row padding may receive any bytes from either store width.
+machine opaque_span() -> bool8 terminates? {
+    mutable data: [u8; 159];
+    let canvas: |draw|::Surface = |draw|::surface(13u64,3u64,53u64);
+    let clip: |draw|::Surface = |draw|::clip(canvas,1,1,11,1);
+    let ok: bool8 = |draw|::rect(@mutable data[..],clip,0,0,13,3,0,0x13579bffu32);
+    ok && data[56] == 0u8 && data[57] == 19u8 && data[58] == 87u8 && data[59] == 155u8
+        && data[60] == 255u8 && data[87] == 155u8 && data[88] == 255u8 && data[89] == 19u8
+        && data[98] == 87u8 && data[99] == 155u8 && data[100] == 255u8 && data[101] == 0u8
+        && data[105] == 0u8 && data[110] == 0u8
+}
+
+machine main() terminates? reaches |exit|::ProcessExit {
+    let code: i32 = match {
+        !curves() -> 1,
+        !boxes() -> 2,
+        !masks() -> 3,
+        !triangle() -> 4,
+        !nested() -> 5,
+        !stroke_test() -> 6,
+        !example() -> 7,
+        !rejected() -> 8,
+        !opaque_span() -> 9,
+        _ -> 0
+    };
+    |exit|::ProcessExit::exit_process(code);
+}

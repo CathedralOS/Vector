@@ -1,0 +1,117 @@
+// Expand a polyline to the union of a strip per segment and a disk per
+// vertex. All contours wind the same way, including on a reversed segment.
+// Fill once with nonzero winding to avoid darkening translucent joins.
+use path.omg as path;
+use {omega}/language/core/numeric/numeric_conversion.omg as cv;
+
+machine root(value: i64, lo: i64, hi: i64) -> i64
+requires lo >= 0 && lo <= hi && hi <= 2147483647
+terminates? {
+    let mid: i64 = (hi+lo+1)/2;
+    transition {
+        mid-1 < lo || mid > hi -> lo,
+        mid*mid <= value -> root(value,mid,hi),
+        _ -> root(value,lo,mid-1)
+    }
+}
+
+// Short segments use additional fractional precision before the square root.
+machine axis(delta: i64, norm2: i64, radius: i64) -> i32
+requires delta >= -1073741824 && delta <= 1073741824 && radius > 0 && radius <= 67108864
+terminates? {
+    let small: bool8 = delta >= -32768 && delta <= 32768 && norm2 >= 1 && norm2 <= 1073741824;
+    let numerator: i64 = match small && delta >= -32768 && delta <= 32768 {
+        true -> delta*32768,
+        false -> delta
+    };
+    let square: i64 = match small && norm2 >= 1 && norm2 <= 1073741824 {
+        true -> norm2*1073741824,
+        false -> norm2
+    };
+    let norm: i64 = root(square,0,2147483647);
+    let rounded: i64 = match norm >= 1 && norm <= 2147483647 && numerator >= -1073741824 && numerator <= 1073741824 {
+        true -> {
+            let bias: i64 = match numerator < 0 { true -> -(norm/2), false -> norm/2 };
+            (numerator*radius+bias)/norm
+        },
+        false -> 0
+    };
+    |cv|::narrow_i64_to_i32_saturating(rounded)
+}
+
+machine add(x: i32, dx: i32) -> i32 {
+    |cv|::narrow_i64_to_i32_saturating((x as i64)+(dx as i64))
+}
+
+machine sub(x: i32, dx: i32) -> i32 {
+    |cv|::narrow_i64_to_i32_saturating((x as i64)-(dx as i64))
+}
+
+machine body(out: @mutable [|path|::Edge], n: u64, e: |path|::Edge, dx: i64, dy: i64, r: i32) -> u64
+requires dx >= -1073741824 && dx <= 1073741824 && dy >= -1073741824 && dy <= 1073741824 && r > 0 && r <= 67108864
+terminates? {
+    let square: i64 = dx*dx+dy*dy;
+    let x: i32 = axis(dy,square,r as i64);
+    let y: i32 = axis(-dx,square,r as i64);
+    let a: u64 = |path|::line(out,n,add(e.x0,x),add(e.y0,y),add(e.x1,x),add(e.y1,y));
+    let b: u64 = |path|::line(out,a,add(e.x1,x),add(e.y1,y),sub(e.x1,x),sub(e.y1,y));
+    let c: u64 = |path|::line(out,b,sub(e.x1,x),sub(e.y1,y),sub(e.x0,x),sub(e.y0,y));
+    |path|::line(out,c,sub(e.x0,x),sub(e.y0,y),add(e.x0,x),add(e.y0,y))
+}
+
+// Four cubic quadrants with k = 4/3 * tan(pi/8).
+public machine disk(out: @mutable [|path|::Edge], n: u64, x: i32, y: i32, radius: i32) -> u64
+terminates? {
+    let k: i32 = |cv|::narrow_i64_to_i32_saturating(((radius as i64)*552285+500000)/1000000);
+    let result: u64 = match radius > 0 && radius <= 67108864 {
+        true -> {
+            let a: u64 = |path|::cubic(out,n,add(x,radius),y,add(x,radius),add(y,k),add(x,k),add(y,radius),x,add(y,radius));
+            let b: u64 = |path|::cubic(out,a,x,add(y,radius),sub(x,k),add(y,radius),sub(x,radius),add(y,k),sub(x,radius),y);
+            let c: u64 = |path|::cubic(out,b,sub(x,radius),y,sub(x,radius),sub(y,k),sub(x,k),sub(y,radius),x,sub(y,radius));
+            |path|::cubic(out,c,x,sub(y,radius),add(x,k),sub(y,radius),add(x,radius),sub(y,k),add(x,radius),y)
+        },
+        false -> |path|::FULL
+    };
+    result
+}
+
+public machine round(edges: @[|path|::Edge], radius: i32, out: @mutable [|path|::Edge]) -> u64
+terminates? {
+    transition radius > 0 && radius <= 67108864 {
+        true -> walk(edges,radius,out,0u64,0u64),
+        false -> |path|::FULL
+    }
+}
+
+machine walk(edges: @[|path|::Edge], r: i32, out: @mutable [|path|::Edge], i: u64, n: u64) -> u64
+requires r > 0 && r <= 67108864
+terminates? {
+    transition i < edges.length && n < out.length {
+        true -> expand(edges,r,out,i,n,edges[i]),
+        false -> finish(i,edges.length,n)
+    }
+}
+
+machine finish(i: u64, len: u64, n: u64) -> u64 {
+    transition i == len { true -> n, false -> |path|::FULL }
+}
+
+machine expand(edges: @[|path|::Edge], r: i32, out: @mutable [|path|::Edge], i: u64, n: u64, e: |path|::Edge) -> u64
+requires i < edges.length && r > 0 && r <= 67108864
+terminates? {
+    let dx: i64 = (e.x1 as i64)-(e.x0 as i64);
+    let dy: i64 = (e.y1 as i64)-(e.y0 as i64);
+    let start: u64 = match i > 0u64 && e.x0 == edges[i-1u64].x1 && e.y0 == edges[i-1u64].y1 {
+        true -> n,
+        false -> disk(out,n,e.x0,e.y0,r)
+    };
+    let count: u64 = match {
+        dx == 0 && dy == 0 -> start,
+        dx >= -1073741824 && dx <= 1073741824 && dy >= -1073741824 && dy <= 1073741824 -> {
+            let next: u64 = body(out,start,e,dx,dy,r);
+            disk(out,next,e.x1,e.y1,r)
+        },
+        _ -> |path|::FULL
+    };
+    transition { _ -> walk(edges,r,out,i+1u64,count) }
+}

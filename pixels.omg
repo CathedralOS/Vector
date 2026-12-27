@@ -1,0 +1,76 @@
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/numeric/integer.omg as integer;
+// The compositor consumes premultiplied RGBA8. Paint colors are straight
+// RRGGBBAA. Multiply alpha by coverage once, then blend each channel.
+use {omega}/language/core/numeric/numeric_conversion.omg as cv;
+
+machine blend(value: u64, dst: u8, alpha: u64) -> u8
+requires value <= 255u64 && alpha <= 255u64 {
+    |cv|::narrow_u64_to_u8_wrapping((value*alpha + (dst as u64)*(255u64-alpha) + 127u64)/255u64)
+}
+
+public machine pixel(dst: @mutable [u8], pos: u64, color: u32, coverage: u64) {
+    let c: u64 = color as u64;
+    let alpha: u64 = match coverage <= 255u64 {
+        true -> ((c & 255u64)*coverage + 127u64)/255u64,
+        false -> 0u64
+    };
+    match pos <= 18446744073709551611u64 && pos+3u64 < dst.length && alpha > 0u64 && alpha <= 255u64 {
+        true -> {
+            dst[pos] = blend((c >> 24u64) & 255u64,dst[pos],alpha);
+            dst[pos+1u64] = blend((c >> 16u64) & 255u64,dst[pos+1u64],alpha);
+            dst[pos+2u64] = blend((c >> 8u64) & 255u64,dst[pos+2u64],alpha);
+            dst[pos+3u64] = blend(255u64,dst[pos+3u64],alpha);
+        },
+        false -> {}
+    };
+}
+
+// Store eight RGBA pixels per iteration. The byte primitives permit
+// unaligned offsets, including clipped spans on padded rows.
+machine solid(dst: @mutable [u8], pos: u64, stop: u64, word: u32, pair: u64)
+terminates? {
+    transition {
+        pos <= 18446744073709551583u64 && pos+32u64 <= stop && stop <= dst.length -> write_block(dst,pos,stop,word,pair),
+        pos <= 18446744073709551611u64 && pos+4u64 <= stop && stop <= dst.length -> write_tail(dst,pos,stop,word,pair),
+        _ -> {}
+    }
+}
+
+machine write_block(dst: @mutable [u8], pos: u64, stop: u64, word: u32, pair: u64)
+requires pos <= 18446744073709551583u64 && pos+32u64 <= stop && stop <= dst.length
+terminates? {
+    |bytes|::store_u64_le(dst,pos,pair);
+    |bytes|::store_u64_le(dst,pos+8u64,pair);
+    |bytes|::store_u64_le(dst,pos+16u64,pair);
+    |bytes|::store_u64_le(dst,pos+24u64,pair);
+    transition { _ -> solid(dst,pos+32u64,stop,word,pair) }
+}
+
+machine write_tail(dst: @mutable [u8], pos: u64, stop: u64, word: u32, pair: u64)
+requires pos <= 18446744073709551611u64 && pos+4u64 <= stop && stop <= dst.length
+terminates? {
+    |bytes|::store_u32_le(dst,pos,word);
+    transition { _ -> solid(dst,pos+4u64,stop,word,pair) }
+}
+
+machine translucent(dst: @mutable [u8], pos: u64, stop: u64, color: u32, coverage: u64)
+terminates? {
+    pixel(dst,pos,color,coverage);
+    transition pos <= 18446744073709551611u64 && pos+4u64 < stop {
+        true -> translucent(dst,pos+4u64,stop,color,coverage),
+        false -> {}
+    }
+}
+
+public machine span(dst: @mutable [u8], pos: u64, stop: u64, color: u32, coverage: u64)
+terminates? {
+    let word: u32 = |integer|::swap_bytes_u32(color);
+    // Replicate the pixel into both halves of the 64-bit store.
+    let pair: u64 = (word as u64) *% 4294967297u64;
+    transition {
+        pos >= stop || stop > dst.length || coverage == 0u64 || (stop-pos)%4u64 != 0u64 -> {},
+        coverage == 255u64 && (color & 255u32) == 255u32 -> solid(dst,pos,stop,word,pair),
+        _ -> translucent(dst,pos,stop,color,coverage)
+    }
+}
