@@ -47,71 +47,71 @@ machine sub(x: i32, dx: i32) -> i32 {
     |cv|::narrow_i64_to_i32_saturating((x as i64)-(dx as i64))
 }
 
-machine body(out: @mutable [|path|::Edge], n: u64, e: |path|::Edge, dx: i64, dy: i64, r: i32) -> u64
-requires dx >= -1073741824 && dx <= 1073741824 && dy >= -1073741824 && dy <= 1073741824 && r > 0 && r <= 67108864
+machine body(output: @mutable [|path|::Edge], written: u64, edge: |path|::Edge, dx: i64, dy: i64, radius: i32) -> u64
+requires dx >= -1073741824 && dx <= 1073741824 && dy >= -1073741824 && dy <= 1073741824 && radius > 0 && radius <= 67108864
 terminates? {
     let square: i64 = dx*dx+dy*dy;
-    let x: i32 = axis(dy,square,r as i64);
-    let y: i32 = axis(-dx,square,r as i64);
-    let a: u64 = |path|::line(out,n,add(e.x0,x),add(e.y0,y),add(e.x1,x),add(e.y1,y));
-    let b: u64 = |path|::line(out,a,add(e.x1,x),add(e.y1,y),sub(e.x1,x),sub(e.y1,y));
-    let c: u64 = |path|::line(out,b,sub(e.x1,x),sub(e.y1,y),sub(e.x0,x),sub(e.y0,y));
-    |path|::line(out,c,sub(e.x0,x),sub(e.y0,y),add(e.x0,x),add(e.y0,y))
+    let normal_x: i32 = axis(dy,square,radius as i64);
+    let normal_y: i32 = axis(-dx,square,radius as i64);
+    let after_outer: u64 = |path|::line(output,written,add(edge.x0,normal_x),add(edge.y0,normal_y),add(edge.x1,normal_x),add(edge.y1,normal_y));
+    let after_end: u64 = |path|::line(output,after_outer,add(edge.x1,normal_x),add(edge.y1,normal_y),sub(edge.x1,normal_x),sub(edge.y1,normal_y));
+    let after_inner: u64 = |path|::line(output,after_end,sub(edge.x1,normal_x),sub(edge.y1,normal_y),sub(edge.x0,normal_x),sub(edge.y0,normal_y));
+    |path|::line(output,after_inner,sub(edge.x0,normal_x),sub(edge.y0,normal_y),add(edge.x0,normal_x),add(edge.y0,normal_y))
 }
 
 // Four cubic quadrants with k = 4/3 * tan(pi/8).
-public machine disk(out: @mutable [|path|::Edge], n: u64, x: i32, y: i32, radius: i32) -> u64
+public machine disk(output: @mutable [|path|::Edge], written: u64, center_x: i32, center_y: i32, radius: i32) -> u64
 terminates? {
-    let k: i32 = |cv|::narrow_i64_to_i32_saturating(((radius as i64)*552285+500000)/1000000);
+    let control_offset: i32 = |cv|::narrow_i64_to_i32_saturating(((radius as i64)*552285+500000)/1000000);
     let result: u64 = match radius > 0 && radius <= 67108864 {
         true -> {
-            let a: u64 = |path|::cubic(out,n,add(x,radius),y,add(x,radius),add(y,k),add(x,k),add(y,radius),x,add(y,radius));
-            let b: u64 = |path|::cubic(out,a,x,add(y,radius),sub(x,k),add(y,radius),sub(x,radius),add(y,k),sub(x,radius),y);
-            let c: u64 = |path|::cubic(out,b,sub(x,radius),y,sub(x,radius),sub(y,k),sub(x,k),sub(y,radius),x,sub(y,radius));
-            |path|::cubic(out,c,x,sub(y,radius),add(x,k),sub(y,radius),add(x,radius),sub(y,k),add(x,radius),y)
+            let after_first_arc: u64 = |path|::cubic(output,written,add(center_x,radius),center_y,add(center_x,radius),add(center_y,control_offset),add(center_x,control_offset),add(center_y,radius),center_x,add(center_y,radius));
+            let after_second_arc: u64 = |path|::cubic(output,after_first_arc,center_x,add(center_y,radius),sub(center_x,control_offset),add(center_y,radius),sub(center_x,radius),add(center_y,control_offset),sub(center_x,radius),center_y);
+            let after_third_arc: u64 = |path|::cubic(output,after_second_arc,sub(center_x,radius),center_y,sub(center_x,radius),sub(center_y,control_offset),sub(center_x,control_offset),sub(center_y,radius),center_x,sub(center_y,radius));
+            |path|::cubic(output,after_third_arc,center_x,sub(center_y,radius),add(center_x,control_offset),sub(center_y,radius),add(center_x,radius),sub(center_y,control_offset),add(center_x,radius),center_y)
         },
         false -> |path|::FULL
     };
     result
 }
 
-public machine round(edges: @[|path|::Edge], radius: i32, out: @mutable [|path|::Edge]) -> u64
+public machine round(edges: @[|path|::Edge], radius: i32, output: @mutable [|path|::Edge]) -> u64
 terminates? {
     transition radius > 0 && radius <= 67108864 {
-        true -> walk(edges,radius,out,0u64,0u64),
+        true -> walk(edges,radius,output,0u64,0u64),
         false -> |path|::FULL
     }
 }
 
-machine walk(edges: @[|path|::Edge], r: i32, out: @mutable [|path|::Edge], i: u64, n: u64) -> u64
-requires r > 0 && r <= 67108864
+machine walk(edges: @[|path|::Edge], radius: i32, output: @mutable [|path|::Edge], edge_index: u64, written: u64) -> u64
+requires radius > 0 && radius <= 67108864
 terminates? {
-    transition i < edges.length && n < out.length {
-        true -> expand(edges,r,out,i,n,edges[i]),
-        false -> finish(i,edges.length,n)
+    transition edge_index < edges.length && written < output.length {
+        true -> expand(edges,radius,output,edge_index,written,edges[edge_index]),
+        false -> finish(edge_index,edges.length,written)
     }
 }
 
-machine finish(i: u64, len: u64, n: u64) -> u64 {
-    transition i == len { true -> n, false -> |path|::FULL }
+machine finish(edge_index: u64, len: u64, written: u64) -> u64 {
+    transition edge_index == len { true -> written, false -> |path|::FULL }
 }
 
-machine expand(edges: @[|path|::Edge], r: i32, out: @mutable [|path|::Edge], i: u64, n: u64, e: |path|::Edge) -> u64
-requires i < edges.length && r > 0 && r <= 67108864
+machine expand(edges: @[|path|::Edge], radius: i32, output: @mutable [|path|::Edge], edge_index: u64, written: u64, edge: |path|::Edge) -> u64
+requires edge_index < edges.length && radius > 0 && radius <= 67108864
 terminates? {
-    let dx: i64 = (e.x1 as i64)-(e.x0 as i64);
-    let dy: i64 = (e.y1 as i64)-(e.y0 as i64);
-    let start: u64 = match i > 0u64 && e.x0 == edges[i-1u64].x1 && e.y0 == edges[i-1u64].y1 {
-        true -> n,
-        false -> disk(out,n,e.x0,e.y0,r)
+    let dx: i64 = (edge.x1 as i64)-(edge.x0 as i64);
+    let dy: i64 = (edge.y1 as i64)-(edge.y0 as i64);
+    let start: u64 = match edge_index > 0u64 && edge.x0 == edges[edge_index-1u64].x1 && edge.y0 == edges[edge_index-1u64].y1 {
+        true -> written,
+        false -> disk(output,written,edge.x0,edge.y0,radius)
     };
     let count: u64 = match {
         dx == 0 && dy == 0 -> start,
         dx >= -1073741824 && dx <= 1073741824 && dy >= -1073741824 && dy <= 1073741824 -> {
-            let next: u64 = body(out,start,e,dx,dy,r);
-            disk(out,next,e.x1,e.y1,r)
+            let next: u64 = body(output,start,edge,dx,dy,radius);
+            disk(output,next,edge.x1,edge.y1,radius)
         },
         _ -> |path|::FULL
     };
-    transition { _ -> walk(edges,r,out,i+1u64,count) }
+    transition { _ -> walk(edges,radius,output,edge_index+1u64,count) }
 }
