@@ -18,12 +18,12 @@ public machine surface(w: u64, h: u64, stride: u64) -> Surface {
     Surface { width: w, height: h, stride: stride, left: 0u64, top: 0u64, right: w, bottom: h }
 }
 
-machine min(a: u64, b: u64) -> u64 {
-    transition a < b { true -> a, false -> b }
+machine min(alpha_ch: u64, blue_ch: u64) -> u64 {
+    transition alpha_ch < blue_ch { true -> alpha_ch, false -> blue_ch }
 }
 
-machine max(a: u64, b: u64) -> u64 {
-    transition a > b { true -> a, false -> b }
+machine max(alpha_ch: u64, blue_ch: u64) -> u64 {
+    transition alpha_ch > blue_ch { true -> alpha_ch, false -> blue_ch }
 }
 
 public machine clip(s: Surface, x: i32, y: i32, w: i32, h: i32) -> Surface {
@@ -54,9 +54,9 @@ machine local_coordinate(x: u64, origin: i32) -> u64 {
 public machine mask(dst: @mutable [u8], s: Surface, x: i32, y: i32, alpha: @[u8], w: u64, h: u64, stride: u64, color: u32) -> bool8
 terminates? {
     let ok: bool8 = valid(s,dst.length,4u64) && valid(surface(w,h,stride),alpha.length,1u64);
-    let c: Surface = clip(s,x,y,|cv|::narrow_u64_to_i32_saturating(w),|cv|::narrow_u64_to_i32_saturating(h));
-    match ok && c.left < c.right && c.top < c.bottom {
-        true -> copy_mask(dst,c,x,y,alpha,stride,color,c.left,c.top),
+    let color_val: Surface = clip(s,x,y,|cv|::narrow_u64_to_i32_saturating(w),|cv|::narrow_u64_to_i32_saturating(h));
+    match ok && color_val.left < color_val.right && color_val.top < color_val.bottom {
+        true -> copy_mask(dst,color_val,x,y,alpha,stride,color,color_val.left,color_val.top),
         false -> {}
     };
     ok
@@ -77,24 +77,24 @@ terminates? {
 }
 
 // A one-pixel ramp around the corner circle, using squared half-pixel distances.
-machine corner(dx: u64, dy: u64, r: u64) -> u64
-requires r >= 1u64 && r <= 1073741824u64 && dx < r && dy < r {
-    let a: u64 = 2u64*(r-dx)-1u64;
-    let b: u64 = 2u64*(r-dy)-1u64;
-    let dist: u64 = a*a+b*b;
-    let inner: u64 = (2u64*r-1u64)*(2u64*r-1u64);
-    let outer: u64 = (2u64*r+1u64)*(2u64*r+1u64);
+machine corner(dx: u64, dy: u64, radius_val: u64) -> u64
+requires radius_val >= 1u64 && radius_val <= 1073741824u64 && dx < radius_val && dy < radius_val {
+    let alpha_ch: u64 = 2u64*(radius_val-dx)-1u64;
+    let blue_ch: u64 = 2u64*(radius_val-dy)-1u64;
+    let dist: u64 = alpha_ch*alpha_ch+blue_ch*blue_ch;
+    let inner: u64 = (2u64*radius_val-1u64)*(2u64*radius_val-1u64);
+    let outer: u64 = (2u64*radius_val+1u64)*(2u64*radius_val+1u64);
     transition {
         dist <= inner -> 255u64,
         dist >= outer -> 0u64,
-        _ -> fade(outer-dist,r)
+        _ -> fade(outer-dist,radius_val)
     }
 }
 
-machine fade(d: u64, r: u64) -> u64
-requires r >= 1u64 && r <= 1073741824u64 {
-    transition d <= 8u64*r {
-        true -> (d*255u64+4u64*r)/(8u64*r),
+machine fade(d: u64, radius_val: u64) -> u64
+requires radius_val >= 1u64 && radius_val <= 1073741824u64 {
+    transition d <= 8u64*radius_val {
+        true -> (d*255u64+4u64*radius_val)/(8u64*radius_val),
         false -> 255u64
     }
 }
@@ -103,25 +103,25 @@ machine inset(x: u64, w: u64) -> u64 {
     transition x < w { true -> min(x,w-x-1u64), false -> 0u64 }
 }
 
-machine boxes(dst: @mutable [u8], s: Surface, x: i32, y: i32, w: u64, h: u64, r: u64, color: u32, ix: u64, iy: u64)
+machine boxes(dst: @mutable [u8], s: Surface, x: i32, y: i32, w: u64, h: u64, radius_val: u64, color: u32, ix: u64, iy: u64)
 terminates? {
     let dx: u64 = inset(local_coordinate(ix,x),w);
     let dy: u64 = inset(local_coordinate(iy,y),h);
     let start: u64 = offset(4u64,s.stride,ix,iy);
     let end: u64 = match {
-        dy >= r -> s.right,
-        dx >= r && w >= r && w <= 2147483647u64 -> min(s.right,|cv|::narrow_i64_to_u64_saturating((x as i64)+((w-r) as i64))),
+        dy >= radius_val -> s.right,
+        dx >= radius_val && w >= radius_val && w <= 2147483647u64 -> min(s.right,|cv|::narrow_i64_to_u64_saturating((x as i64)+((w-radius_val) as i64))),
         _ -> ix
     };
     match {
         end > ix -> |px|::span(dst,start,offset(4u64,s.stride,end,iy),color,255u64),
-        r >= 1u64 && r <= 1073741824u64 && dx < r && dy < r -> |px|::pixel(dst,start,color,corner(dx,dy,r)),
+        radius_val >= 1u64 && radius_val <= 1073741824u64 && dx < radius_val && dy < radius_val -> |px|::pixel(dst,start,color,corner(dx,dy,radius_val)),
         _ -> {}
     };
     transition {
-        end > ix && end < s.right -> boxes(dst,s,x,y,w,h,r,color,end,iy),
-        end == ix && ix < 1048576u64 && ix+1u64 < s.right -> boxes(dst,s,x,y,w,h,r,color,ix+1u64,iy),
-        iy < 1048576u64 && iy+1u64 < s.bottom -> boxes(dst,s,x,y,w,h,r,color,s.left,iy+1u64),
+        end > ix && end < s.right -> boxes(dst,s,x,y,w,h,radius_val,color,end,iy),
+        end == ix && ix < 1048576u64 && ix+1u64 < s.right -> boxes(dst,s,x,y,w,h,radius_val,color,ix+1u64,iy),
+        iy < 1048576u64 && iy+1u64 < s.bottom -> boxes(dst,s,x,y,w,h,radius_val,color,s.left,iy+1u64),
         _ -> {}
     }
 }
@@ -129,12 +129,12 @@ terminates? {
 public machine rect(dst: @mutable [u8], s: Surface, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) -> bool8
 terminates? {
     let ok: bool8 = valid(s,dst.length,4u64) && w >= 0 && h >= 0 && radius >= 0;
-    let c: Surface = clip(s,x,y,w,h);
+    let color_val: Surface = clip(s,x,y,w,h);
     let width: u64 = |cv|::narrow_i32_to_u64_saturating(w);
     let height: u64 = |cv|::narrow_i32_to_u64_saturating(h);
-    let r: u64 = min(|cv|::narrow_i32_to_u64_saturating(radius),min(width,height)/2u64);
-    match ok && c.left < c.right && c.top < c.bottom {
-        true -> boxes(dst,c,x,y,width,height,r,color,c.left,c.top),
+    let radius_val: u64 = min(|cv|::narrow_i32_to_u64_saturating(radius),min(width,height)/2u64);
+    match ok && color_val.left < color_val.right && color_val.top < color_val.bottom {
+        true -> boxes(dst,color_val,x,y,width,height,radius_val,color,color_val.left,color_val.top),
         false -> {}
     };
     ok
@@ -181,18 +181,18 @@ terminates? {
 
 machine rasterize(dst: @mutable [u8], s: Surface, edges: @[|path|::Edge], even_odd: bool8, alpha_only: bool8, color: u32, scratch: @mutable [i32]) -> bool8
 terminates? {
-    let b: |raster|::Bounds = |raster|::bounds(edges);
-    let c: Surface = Surface {
+    let blue_ch: |raster|::Bounds = |raster|::bounds(edges);
+    let color_val: Surface = Surface {
         width: s.width, height: s.height, stride: s.stride,
-        left: max(s.left,b.left), right: min(s.right,b.right),
-        top: max(s.top,b.top), bottom: min(s.bottom,b.bottom)
+        left: max(s.left,blue_ch.left), right: min(s.right,blue_ch.right),
+        top: max(s.top,blue_ch.top), bottom: min(s.bottom,blue_ch.bottom)
     };
     let bpp: u64 = match alpha_only { true -> 1u64, false -> 4u64 };
-    let ok: bool8 = b.valid && valid(s,dst.length,bpp);
+    let ok: bool8 = blue_ch.valid && valid(s,dst.length,bpp);
     transition {
         !ok -> false,
-        c.left >= c.right || c.top >= c.bottom -> true,
-        _ -> rows(dst,c,edges,c.top,even_odd,alpha_only,color,scratch)
+        color_val.left >= color_val.right || color_val.top >= color_val.bottom -> true,
+        _ -> rows(dst,color_val,edges,color_val.top,even_odd,alpha_only,color,scratch)
     }
 }
 

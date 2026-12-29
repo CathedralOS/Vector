@@ -18,75 +18,75 @@ public machine line(edges: @mutable [Edge], count: u64, x0: i32, y0: i32, x1: i3
     transition count < edges.length { true -> count + 1u64, false -> FULL }
 }
 
-machine curvature(a: i32, b: i32, c: i32) -> i64 {
-    let delta: i64 = (a as i64) + (c as i64) - (b as i64) * 2;
+machine curvature(point_a: i32, point_b: i32, c: i32) -> i64 {
+    let delta: i64 = (point_a as i64) + (c as i64) - (point_b as i64) * 2;
     transition delta < 0 { true -> -delta, false -> delta }
 }
 
-machine max(a: i64, b: i64) -> i64 {
-    transition a > b { true -> a, false -> b }
+machine max(point_a: i64, point_b: i64) -> i64 {
+    transition point_a > point_b { true -> point_a, false -> point_b }
 }
 
 // Piecewise linear interpolation error is bounded by max |B''| / (8*n*n)
 // per axis. Use 1/16 pixel plus at most three roundings of half a subpixel.
-machine steps(error: i64, n: i64) -> i64
-requires n >= 1 && n <= 65536
+machine steps(error: i64, point_count: i64) -> i64
+requires point_count >= 1 && point_count <= 65536
 ensures result >= 1 && result <= 65536
 terminates? {
-    transition error > 4*n*n && n <= 32768 {
-        true -> steps(error,n*2),
-        false -> n
+    transition error > 4*point_count*point_count && point_count <= 32768 {
+        true -> steps(error,point_count*2),
+        false -> point_count
     }
 }
 
-machine lerp(a: i32, b: i32, i: i64, n: i64) -> i32
-requires n >= 1 && n <= 65536 && i >= 0 && i <= n {
-    let value: i64 = (a as i64)*(n-i) + (b as i64)*i;
-    |cv|::narrow_i64_to_i32_saturating(|rounding|::nearest(value,n))
+machine lerp(point_a: i32, point_b: i32, i: i64, point_count: i64) -> i32
+requires point_count >= 1 && point_count <= 65536 && i >= 0 && i <= point_count {
+    let value: i64 = (point_a as i64)*(point_count-i) + (point_b as i64)*i;
+    |cv|::narrow_i64_to_i32_saturating(|rounding|::nearest(value,point_count))
 }
 
-machine eval_quad(a: i32, b: i32, c: i32, i: i64, n: i64) -> i32
-requires n >= 1 && n <= 65536 && i >= 0 && i <= n {
-    lerp(lerp(a,b,i,n),lerp(b,c,i,n),i,n)
+machine eval_quad(point_a: i32, point_b: i32, c: i32, i: i64, point_count: i64) -> i32
+requires point_count >= 1 && point_count <= 65536 && i >= 0 && i <= point_count {
+    lerp(lerp(point_a,point_b,i,point_count),lerp(point_b,c,i,point_count),i,point_count)
 }
 
-machine eval_cubic(a: i32, b: i32, c: i32, d: i32, i: i64, n: i64) -> i32
-requires n >= 1 && n <= 65536 && i >= 0 && i <= n {
-    lerp(eval_quad(a,b,c,i,n),eval_quad(b,c,d,i,n),i,n)
+machine eval_cubic(point_a: i32, point_b: i32, c: i32, d: i32, i: i64, point_count: i64) -> i32
+requires point_count >= 1 && point_count <= 65536 && i >= 0 && i <= point_count {
+    lerp(eval_quad(point_a,point_b,c,i,point_count),eval_quad(point_b,c,d,i,point_count),i,point_count)
 }
 
-machine flatten(edges: @mutable [Edge], count: u64, curve: Edge, controls: Edge, cubic_curve: bool8, x: i32, y: i32, i: i64, n: i64) -> u64
-requires n >= 1 && n <= 65536 && i >= 1 && i <= n
+machine flatten(edges: @mutable [Edge], count: u64, curve: Edge, controls: Edge, cubic_curve: bool8, x: i32, y: i32, i: i64, point_count: i64) -> u64
+requires point_count >= 1 && point_count <= 65536 && i >= 1 && i <= point_count
 terminates? {
     let tx: i32 = match cubic_curve {
-        true -> eval_cubic(curve.x0,controls.x0,controls.x1,curve.x1,i,n),
-        false -> eval_quad(curve.x0,controls.x0,curve.x1,i,n)
+        true -> eval_cubic(curve.x0,controls.x0,controls.x1,curve.x1,i,point_count),
+        false -> eval_quad(curve.x0,controls.x0,curve.x1,i,point_count)
     };
     let ty: i32 = match cubic_curve {
-        true -> eval_cubic(curve.y0,controls.y0,controls.y1,curve.y1,i,n),
-        false -> eval_quad(curve.y0,controls.y0,curve.y1,i,n)
+        true -> eval_cubic(curve.y0,controls.y0,controls.y1,curve.y1,i,point_count),
+        false -> eval_quad(curve.y0,controls.y0,curve.y1,i,point_count)
     };
     let next: u64 = line(edges,count,x,y,tx,ty);
-    transition i < n && next != FULL {
-        true -> flatten(edges,next,curve,controls,cubic_curve,tx,ty,i+1,n),
+    transition i < point_count && next != FULL {
+        true -> flatten(edges,next,curve,controls,cubic_curve,tx,ty,i+1,point_count),
         false -> next
     }
 }
 
 public machine quad(edges: @mutable [Edge], count: u64, x0: i32, y0: i32, cx: i32, cy: i32, x1: i32, y1: i32) -> u64
 terminates? {
-    let n: i64 = steps((max(curvature(x0,cx,x1),curvature(y0,cy,y1)) +% 3)/4,1);
+    let point_count: i64 = steps((max(curvature(x0,cx,x1),curvature(y0,cy,y1)) +% 3)/4,1);
     let curve: Edge = Edge { x0: x0, y0: y0, x1: x1, y1: y1 };
     let controls: Edge = Edge { x0: cx, y0: cy, .. };
-    flatten(edges,count,curve,controls,false,x0,y0,1,n)
+    flatten(edges,count,curve,controls,false,x0,y0,1,point_count)
 }
 
 public machine cubic(edges: @mutable [Edge], count: u64, x0: i32, y0: i32, ax: i32, ay: i32, bx: i32, by: i32, x1: i32, y1: i32) -> u64
 terminates? {
-    let a: i64 = max(curvature(x0,ax,bx),curvature(y0,ay,by));
-    let b: i64 = max(curvature(ax,bx,x1),curvature(ay,by,y1));
-    let n: i64 = steps(max(a,b),1);
+    let point_a: i64 = max(curvature(x0,ax,bx),curvature(y0,ay,by));
+    let point_b: i64 = max(curvature(ax,bx,x1),curvature(ay,by,y1));
+    let point_count: i64 = steps(max(point_a,point_b),1);
     let curve: Edge = Edge { x0: x0, y0: y0, x1: x1, y1: y1 };
     let controls: Edge = Edge { x0: ax, y0: ay, x1: bx, y1: by };
-    flatten(edges,count,curve,controls,true,x0,y0,1,n)
+    flatten(edges,count,curve,controls,true,x0,y0,1,point_count)
 }
