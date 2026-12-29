@@ -22,8 +22,8 @@ machine max(a: u64, b: u64) -> u64 {
     transition a > b { true -> a, false -> b }
 }
 
-machine valid(v: i32) -> bool8 {
-    v >= -536870912 && v <= 536870912
+machine valid(coord_v: i32) -> bool8 {
+    coord_v >= -536870912 && coord_v <= 536870912
 }
 
 public machine bounds(edges: @[|path|::Edge]) -> Bounds
@@ -46,16 +46,16 @@ terminates? {
 machine extend(edges: @[|path|::Edge], i: u64, b: Bounds, e: |path|::Edge) -> Bounds
 requires i < edges.length
 terminates? {
-    let x: u64 = |cv|::narrow_i32_to_u64_saturating(e.x0);
-    let y: u64 = |cv|::narrow_i32_to_u64_saturating(e.y0);
-    let u: u64 = |cv|::narrow_i32_to_u64_saturating(e.x1);
-    let v: u64 = |cv|::narrow_i32_to_u64_saturating(e.y1);
+    let pixel_x: u64 = |cv|::narrow_i32_to_u64_saturating(e.x0);
+    let pixel_y: u64 = |cv|::narrow_i32_to_u64_saturating(e.y0);
+    let coord_u: u64 = |cv|::narrow_i32_to_u64_saturating(e.x1);
+    let coord_v: u64 = |cv|::narrow_i32_to_u64_saturating(e.y1);
     let next: Bounds = Bounds {
         valid: valid(e.x0) && valid(e.y0) && valid(e.x1) && valid(e.y1),
-        left: min(b.left,min(x,u)/64u64),
-        top: min(b.top,min(y,v)/64u64),
-        right: max(b.right,(max(x,u)+% 63u64)/64u64),
-        bottom: max(b.bottom,(max(y,v)+% 63u64)/64u64)
+        left: min(b.left,min(pixel_x,coord_u)/64u64),
+        top: min(b.top,min(pixel_y,coord_v)/64u64),
+        right: max(b.right,(max(pixel_x,coord_u)+% 63u64)/64u64),
+        bottom: max(b.bottom,(max(pixel_y,coord_v)+% 63u64)/64u64)
     };
     transition next.valid {
         true -> collect(edges,i+1u64,next),
@@ -65,19 +65,19 @@ terminates? {
 
 // Evaluate every shared edge from its lower-y endpoint. This guarantees
 // direction-independent rounding even at a half-subpixel tie.
-machine cross(ax: i32, ay: i32, bx: i32, by: i32, y: i64, sign: i64) -> i32 {
+machine cross(ax: i32, ay: i32, bx: i32, by: i32, pixel_y: i64, sign: i64) -> i32 {
     let x0: i64 = ax as i64;
     let x1: i64 = bx as i64;
     let y0: i64 = ay as i64;
     let y1: i64 = by as i64;
-    let x: i64 = match y0 >= -536870912 && y1 <= 536870912 && y0 <= y && y < y1 {
-        true -> |rounding|::nearest(x0*(y1-y)+x1*(y-y0),y1-y0),
+    let pixel_x: i64 = match y0 >= -536870912 && y1 <= 536870912 && y0 <= pixel_y && pixel_y < y1 {
+        true -> |rounding|::nearest(x0*(y1-pixel_y)+x1*(pixel_y-y0),y1-y0),
         false -> 0
     };
     transition {
-        x <= 0 -> |cv|::narrow_i64_to_i32_saturating(sign),
-        x > 536870912 || sign < 0 || sign > 1 -> 1073741825,
-        _ -> |cv|::narrow_i64_to_i32_saturating(2*x+sign)
+        pixel_x <= 0 -> |cv|::narrow_i64_to_i32_saturating(sign),
+        pixel_x > 536870912 || sign < 0 || sign > 1 -> 1073741825,
+        _ -> |cv|::narrow_i64_to_i32_saturating(2*pixel_x+sign)
     }
 }
 
@@ -97,20 +97,20 @@ terminates? {
 
 // Half-open y intervals count a vertex exactly once. Horizontal edges
 // contribute no winding. Keep off-screen crossings until intervals are paired.
-machine intersections(edges: @[|path|::Edge], work: @mutable [i32], y: i64, i: u64, count: u64) -> u64
+machine intersections(edges: @[|path|::Edge], work: @mutable [i32], pixel_y: i64, i: u64, count: u64) -> u64
 terminates? {
     transition i < edges.length && count < work.length {
-        true -> edge(edges,work,y,i,count,edges[i]),
+        true -> edge(edges,work,pixel_y,i,count,edges[i]),
         false -> count
     }
 }
 
-machine edge(edges: @[|path|::Edge], work: @mutable [i32], y: i64, i: u64, count: u64, e: |path|::Edge) -> u64
+machine edge(edges: @[|path|::Edge], work: @mutable [i32], pixel_y: i64, i: u64, count: u64, e: |path|::Edge) -> u64
 requires i < edges.length && count < work.length
 terminates? {
     let key: i32 = match {
-        (e.y0 as i64) <= y && y < (e.y1 as i64) -> cross(e.x0,e.y0,e.x1,e.y1,y,1),
-        (e.y1 as i64) <= y && y < (e.y0 as i64) -> cross(e.x1,e.y1,e.x0,e.y0,y,0),
+        (e.y0 as i64) <= pixel_y && pixel_y < (e.y1 as i64) -> cross(e.x0,e.y0,e.x1,e.y1,pixel_y,1),
+        (e.y1 as i64) <= pixel_y && pixel_y < (e.y0 as i64) -> cross(e.x1,e.y1,e.x0,e.y0,pixel_y,0),
         _ -> -1
     };
     let next: u64 = match key >= 0 {
@@ -120,7 +120,7 @@ terminates? {
         },
         false -> count
     };
-    transition { _ -> intersections(edges,work,y,i+1u64,next) }
+    transition { _ -> intersections(edges,work,pixel_y,i+1u64,next) }
 }
 
 machine add(work: @mutable [i32], index: u64, delta: i64)
@@ -133,10 +133,10 @@ requires delta >= -64 && delta <= 64 {
     };
 }
 
-machine change(work: @mutable [i32], base: u64, x: u64, step: i64)
+machine change(work: @mutable [i32], base: u64, pixel_x: u64, step: i64)
 requires base <= 1073741823u64 && step >= -1 && step <= 1 {
-    let index: u64 = base+x/64u64;
-    let fraction: i64 = (x%64u64) as i64;
+    let index: u64 = base+pixel_x/64u64;
+    let fraction: i64 = (pixel_x%64u64) as i64;
     add(work,index,(64-fraction)*step);
     add(work,index+1u64,fraction*step);
 }
@@ -154,17 +154,17 @@ machine interval(work: @mutable [i32], base: u64, first: u64, last: u64, even_od
 requires base <= 1073741823u64 && i < work.length
 terminates? {
     let raw: u64 = |cv|::narrow_i32_to_u64_saturating(key)/2u64;
-    let x: u64 = min(last,max(first,raw));
+    let pixel_x: u64 = min(last,max(first,raw));
     let inside: bool8 = match even_odd { true -> (winding & 1) != 0, false -> winding != 0 };
-    match inside && x > prev {
+    match inside && pixel_x > prev {
         true -> {
             change(work,base,prev,1);
-            change(work,base,x,-1);
+            change(work,base,pixel_x,-1);
         },
         false -> {}
     };
     let next: i32 = match (key & 1) == 1 { true -> winding +% 1, false -> winding -% 1 };
-    transition { _ -> accumulate(work,base,first,last,even_odd,count,i+1u64,x,next) }
+    transition { _ -> accumulate(work,base,first,last,even_odd,count,i+1u64,pixel_x,next) }
 }
 
 machine clear(work: @mutable [i32], at: u64, stop: u64)
@@ -179,25 +179,25 @@ terminates? {
     }
 }
 
-machine scan(edges: @[|path|::Edge], work: @mutable [i32], first: u64, last: u64, even_odd: bool8, y: i64, step: i64)
-requires edges.length <= 1073741823u64 && y >= 0 && y <= 67108864 && step >= 0 && step < 64
+machine scan(edges: @[|path|::Edge], work: @mutable [i32], first: u64, last: u64, even_odd: bool8, pixel_y: i64, step: i64)
+requires edges.length <= 1073741823u64 && pixel_y >= 0 && pixel_y <= 67108864 && step >= 0 && step < 64
 terminates? {
-    let count: u64 = intersections(edges,work,y+step,0u64,0u64);
+    let count: u64 = intersections(edges,work,pixel_y+step,0u64,0u64);
     accumulate(work,edges.length,first,last,even_odd,count,0u64,first,0);
     transition step+8 < 64 {
-        true -> scan(edges,work,first,last,even_odd,y,step+8),
+        true -> scan(edges,work,first,last,even_odd,pixel_y,step+8),
         false -> {}
     }
 }
 
 // Produces prefix differences at work[edges.length + x]. The last
 // writable cell is edges.length + right. Scratch can be reused per row.
-public machine row(edges: @[|path|::Edge], work: @mutable [i32], left: u64, right: u64, y: u64, even_odd: bool8) -> bool8
+public machine row(edges: @[|path|::Edge], work: @mutable [i32], left: u64, right: u64, pixel_y: u64, even_odd: bool8) -> bool8
 terminates? {
-    let ok: bool8 = match left < right && right <= 1048576u64 && y < 1048576u64 && edges.length <= 1073741823u64 && edges.length+right < work.length {
+    let ok: bool8 = match left < right && right <= 1048576u64 && pixel_y < 1048576u64 && edges.length <= 1073741823u64 && edges.length+right < work.length {
         true -> {
             clear(work,edges.length+left,edges.length+right);
-            scan(edges,work,left*64u64,right*64u64,even_odd,(y as i64)*64,4);
+            scan(edges,work,left*64u64,right*64u64,even_odd,(pixel_y as i64)*64,4);
             true
         },
         false -> false
@@ -222,21 +222,21 @@ public data Span [copy] {
     alpha: u8;
 }
 
-machine stop(work: @[i32], base: u64, x: u64, right: u64) -> u64
-requires base <= 1073741823u64 && right <= 1048576u64 && x <= right
+machine stop(work: @[i32], base: u64, pixel_x: u64, right: u64) -> u64
+requires base <= 1073741823u64 && right <= 1048576u64 && pixel_x <= right
 terminates? {
-    transition x < right && base+x < work.length && work[base+x] == 0 {
-        true -> stop(work,base,x+1u64,right),
-        false -> x
+    transition pixel_x < right && base+pixel_x < work.length && work[base+pixel_x] == 0 {
+        true -> stop(work,base,pixel_x+1u64,right),
+        false -> pixel_x
     }
 }
 
-public machine span(work: @[i32], base: u64, x: u64, right: u64, previous: i32) -> Span
+public machine span(work: @[i32], base: u64, pixel_x: u64, right: u64, previous: i32) -> Span
 terminates? {
-    let result: Span = match base <= 1073741823u64 && right <= 1048576u64 && x < right && base+right < work.length {
+    let result: Span = match base <= 1073741823u64 && right <= 1048576u64 && pixel_x < right && base+right < work.length {
         true -> {
-            let total: i32 = previous +% work[base+x];
-            let end: u64 = stop(work,base,x+1u64,right);
+            let total: i32 = previous +% work[base+pixel_x];
+            let end: u64 = stop(work,base,pixel_x+1u64,right);
             Span { end: end, sum: total, alpha: opacity(total) }
         },
         false -> Span { end: right, .. }
